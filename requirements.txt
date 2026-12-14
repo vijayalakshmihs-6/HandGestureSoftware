@@ -7,7 +7,7 @@ psutil==7.2.2
 fastapi==0.141.1
 uvicorn==0.52.4
 websockets==15.0.1
-keyring==25.6.0
+keyring==25.7.0
 
 # NumPy dropped Python 3.10 and 3.11 in later releases.
 numpy==2.2.6; python_version < "3.11"
