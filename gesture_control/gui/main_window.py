@@ -7,12 +7,13 @@ import logging.handlers
 import os
 import sys
 
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, Signal
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QDialog,
     QHBoxLayout,
     QMainWindow,
     QMenu,
@@ -24,8 +25,11 @@ from PySide6.QtWidgets import (
 )
 
 from config import ROOT
+from gesture_control.auth_client import AuthError, OwlnyxAuthClient
+from gesture_control.embedded_backend import EmbeddedBackend, EmbeddedBackendError
 from gesture_control.gui import theme
 from gesture_control.gui import widgets as ui
+from gesture_control.gui.login_dialog import LoginDialog
 from gesture_control.gui.mini_view import MiniCameraView
 from gesture_control.gui.pages import (
     AppsPage,
@@ -36,6 +40,7 @@ from gesture_control.gui.pages import (
 )
 from gesture_control.gui.state import AppState, EngineController
 from gesture_control.gui.widgets import label
+from gesture_control.session_store import SecureStorageError
 from gesture_control.shell_integration import ICON_PATH
 
 log = logging.getLogger("gesture_control")
@@ -64,10 +69,16 @@ class _ActivityHandler(logging.Handler):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, state: AppState, controller: EngineController) -> None:
+    def __init__(
+        self,
+        state: AppState,
+        controller: EngineController,
+        auth_client: OwlnyxAuthClient | None = None,
+    ) -> None:
         super().__init__()
         self.state = state
         self.controller = controller
+        self.auth_client = auth_client
         self.really_quit = False
         self.tray: QSystemTrayIcon | None = None
         self._tray_tip_shown = False
@@ -120,6 +131,14 @@ class MainWindow(QMainWindow):
         side.addStretch(1)
         self.sidebar_status = label("", "sidebarStatus", wrap=True)
         side.addWidget(self.sidebar_status)
+        self.profile_button: QPushButton | None = None
+        if self.auth_client is not None:
+            self.profile_button = QPushButton()
+            self.profile_button.setObjectName("profileButton")
+            self.profile_button.setCursor(Qt.PointingHandCursor)
+            self.profile_button.clicked.connect(self._show_account_menu)
+            side.addWidget(self.profile_button)
+            self._refresh_profile_button()
 
         outer.addWidget(sidebar)
         outer.addWidget(self.stack, 1)
@@ -219,6 +238,71 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def _refresh_profile_button(self) -> None:
+        if self.profile_button is None or self.auth_client is None:
+            return
+        user = self.auth_client.current_user or {}
+        self.profile_button.setText(f"👤  {user.get('name') or 'Account'}")
+        self.profile_button.setToolTip(user.get("email", "Account options"))
+
+    def _show_account_menu(self) -> None:
+        if self.auth_client is None or self.profile_button is None:
+            return
+        menu = QMenu(self)
+        user = self.auth_client.current_user or {}
+        details = menu.addAction(f"{user.get('name', 'Account')} ({user.get('email', '')})")
+        details.setEnabled(False)
+        menu.addSeparator()
+        if self.auth_client.account_emails:
+            switch_menu = menu.addMenu("Switch account")
+            for email in self.auth_client.account_emails:
+                action = switch_menu.addAction(email)
+                action.setCheckable(True)
+                action.setChecked(email == self.auth_client.active_email)
+                action.triggered.connect(lambda _checked=False, selected=email: self._switch_account(selected))
+        menu.addAction("Add another account", self._add_account)
+        menu.addAction("Log out", self._logout)
+        menu.exec(self.profile_button.mapToGlobal(QPoint(0, self.profile_button.height())))
+
+    def _switch_account(self, email: str) -> None:
+        if self.auth_client is None:
+            return
+        if self.controller.is_active:
+            ui.show_error(self, "Stop gesture control first", "Stop the camera before switching accounts.")
+            return
+        try:
+            self.auth_client.switch_account(email)
+        except AuthError as exc:
+            ui.show_error(self, "Could not switch account", str(exc))
+        else:
+            self._refresh_profile_button()
+
+    def _add_account(self) -> None:
+        if self.auth_client is None:
+            return
+        if self.controller.is_active:
+            ui.show_error(self, "Stop gesture control first", "Stop the camera before adding an account.")
+            return
+        previous_email = self.auth_client.begin_add_account()
+        dialog = LoginDialog(self.auth_client)
+        if ui.run_dialog(dialog) == QDialog.Accepted:
+            self._refresh_profile_button()
+            return
+        if previous_email:
+            try:
+                self.auth_client.switch_account(previous_email)
+            except AuthError as exc:
+                ui.show_error(self, "Could not restore account", str(exc))
+        self._refresh_profile_button()
+
+    def _logout(self) -> None:
+        if self.auth_client is not None:
+            try:
+                self.auth_client.logout()
+            except (AuthError, SecureStorageError) as exc:
+                ui.show_error(self, "Sign-out issue", str(exc))
+        self.quit_app()
+
     def closeEvent(self, event) -> None:
         keep_running = self.state.profile.general.close_to_tray and self.tray is not None
         if keep_running and not self.really_quit:
@@ -289,30 +373,51 @@ def run_app(argv: list[str]) -> int:
     server = _claim_single_instance(app)
     if server is None:
         return 0
-    app.setStyleSheet(theme.STYLE)
-    activity = _setup_logging()
-
     state = AppState()
-    controller = EngineController(state)
-    window = MainWindow(state, controller)
-    # This must connect to a method of a QObject, not a lambda: messages come from the engine
-    # thread, and only a QObject's slot is safely moved over to the UI thread by Qt.
-    activity.signals.message.connect(window.dashboard.add_activity)
-    window.setup_tray()
-    server.newConnection.connect(window.show_window)
+    theme.apply(app, state.profile.general.theme_mode)
+    activity = _setup_logging()
+    backend = EmbeddedBackend()
+    try:
+        api_url = backend.start()
+    except EmbeddedBackendError as exc:
+        ui.show_error(None, "Could not start local sign-in", str(exc))
+        return 1
+    try:
+        try:
+            auth_client = OwlnyxAuthClient(api_url)
+        except SecureStorageError as exc:
+            ui.show_error(None, "Secure sign-in unavailable", str(exc))
+            return 1
+        try:
+            restored = auth_client.restore_session()
+        except AuthError as exc:
+            ui.show_error(None, "Could not restore sign-in", str(exc))
+            return 1
+        if not restored and ui.run_dialog(LoginDialog(auth_client)) != QDialog.Accepted:
+            return 0
 
-    def report_crash(kind, value, traceback) -> None:
-        log.error("Unexpected error", exc_info=(kind, value, traceback))
-        ui.show_error(window, "Something went wrong", f"{value}\n\nDetails are in {_LOG_PATH}")
+        controller = EngineController(state)
+        window = MainWindow(state, controller, auth_client)
+        # This must connect to a method of a QObject, not a lambda: messages come from the engine
+        # thread, and only a QObject's slot is safely moved over to the UI thread by Qt.
+        activity.signals.message.connect(window.dashboard.add_activity)
+        window.setup_tray()
+        server.newConnection.connect(window.show_window)
 
-    sys.excepthook = report_crash
+        def report_crash(kind, value, traceback) -> None:
+            log.error("Unexpected error", exc_info=(kind, value, traceback))
+            ui.show_error(window, "Something went wrong", f"{value}\n\nDetails are in {_LOG_PATH}")
 
-    if "--minimized" not in argv:
-        window.show()
-    if state.load_warning:
-        window.dashboard.add_activity(state.load_warning)
-        if window.isVisible():
-            ui.notify(window, "Settings", state.load_warning)
-    if state.profile.general.start_engine_on_launch:
-        controller.start(practice=state.profile.general.practice_mode)
-    return app.exec()
+        sys.excepthook = report_crash
+
+        if "--minimized" not in argv:
+            window.show()
+        if state.load_warning:
+            window.dashboard.add_activity(state.load_warning)
+            if window.isVisible():
+                ui.notify(window, "Settings", state.load_warning)
+        if state.profile.general.start_engine_on_launch:
+            controller.start(practice=state.profile.general.practice_mode)
+        return app.exec()
+    finally:
+        backend.stop()

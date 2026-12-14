@@ -20,6 +20,28 @@ libraries, and `scripts/download_model.py` fetches the model. The Windows releas
 | comtypes | 1.4.17 | MIT | <https://github.com/enthought/comtypes> |
 | Python | 3.14 | PSF-2.0 | <https://www.python.org> |
 
+## The Owlnyx web app
+
+The web backend runs from source with these, from `requirements.txt`:
+
+| Component | Version | License | Project |
+| --- | --- | --- | --- |
+| FastAPI | 0.141.1 | MIT | <https://github.com/fastapi/fastapi> |
+| Uvicorn | 0.52.4 | BSD-3-Clause | <https://github.com/encode/uvicorn> |
+| websockets | 15.0.1 | BSD-3-Clause | <https://github.com/python-websockets/websockets> |
+
+The frontend in `owlnyx/` is installed with `npm install`. Its main components, all bundled into the built page:
+
+| Component | License | Project |
+| --- | --- | --- |
+| React and React DOM | MIT | <https://react.dev> |
+| React Router | MIT | <https://reactrouter.com> |
+| Recharts | MIT | <https://recharts.org> |
+| Lucide icons | ISC | <https://lucide.dev> |
+| IBM Plex Sans, via Fontsource | SIL Open Font License 1.1 | <https://github.com/IBM/plex> |
+
+`npm ls --all` in `owlnyx/` lists everything else they bring in, all under permissive licenses.
+
 ## Installed because MediaPipe needs them
 
 | Component | Version | License |

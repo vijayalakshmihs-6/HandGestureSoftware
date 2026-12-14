@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QCloseEvent, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton, QWidget
 
@@ -21,9 +21,17 @@ from gesture_control import shell_integration
 from gesture_control.actions import MapperStatus, Mode
 from gesture_control.custom_gestures import READY_POSES, build_outline, pose_features
 from gesture_control.engine import EngineStats, Sampler
+from gesture_control.gui import theme
 from gesture_control.gui import widgets as ui
 from gesture_control.gui.capture_dialog import RECORDING_TIPS, CalibrationDialog, RecordPoseDialog
-from gesture_control.gui.editors import ActionPicker, GestureEditor, MoreOptions, StepEditor, StepsDialog
+from gesture_control.gui.editors import (
+    ActionPicker,
+    CustomActionDialog,
+    GestureEditor,
+    MoreOptions,
+    StepEditor,
+    StepsDialog,
+)
 from gesture_control.gui.illustrations import (
     GUIDE_STEPS,
     READY_POSE_PICTURES,
@@ -35,6 +43,7 @@ from gesture_control.gui.illustrations import (
     custom_picture,
     frame_at,
 )
+from gesture_control.gui.login_dialog import LoginDialog
 from gesture_control.gui.main_window import MainWindow, _ActivityHandler
 from gesture_control.gui.mini_view import caption, corner_position
 from gesture_control.gui.pages import AppOverridesDialog, DemoDialog, connected_summary, gesture_summary
@@ -43,7 +52,7 @@ from gesture_control.gui.wizard import OWN_POSE, GestureWizard, TryItPanel
 from gesture_control.os_control import DryRunController
 from gesture_control.profile import BUILTINS, DEFAULT_APP, SCOPE_CONNECTED, ConnectedApp, CustomGesture, load_profile
 from gesture_control.recognizer import Gesture, GestureRecognizer
-from gesture_control.steps import APP, HOTKEY, SYSTEM, TEXT, URL, WAIT, Step
+from gesture_control.steps import APP, HOTKEY, SYSTEM, TEXT, URL, VOLUME, WAIT, Step
 
 FIXTURES = np.load(Path(__file__).parent / "fixtures" / "real_hand_landmarks.npz")
 
@@ -101,6 +110,116 @@ def recorded_pose(photo="assets_thumb_up"):
     return pose_features(reading, world, image, aspect), reading
 
 
+def test_desktop_login_uses_the_shared_owlnyx_account(app):
+    client = FakeAuthClient()
+    dialog = LoginDialog(client)
+    dialog.email_edit.setText(" person@example.test ")
+    dialog.password_edit.setText("correct horse battery")
+
+    dialog._submit()
+
+    assert client.logins == [("person@example.test", "correct horse battery")]
+    assert dialog.result() == QDialog.Accepted
+    dialog.deleteLater()
+
+
+def test_desktop_account_creation_enforces_shared_password_length(app):
+    client = FakeAuthClient()
+    dialog = LoginDialog(client)
+    dialog._toggle_mode()
+    dialog.name_edit.setText("Person")
+    dialog.email_edit.setText("person@example.test")
+    dialog.password_edit.setText("short")
+    dialog.confirm_edit.setText("short")
+
+    dialog._submit()
+
+    assert client.registrations == []
+    assert dialog.error_label.text() == "Use a password of at least 8 characters."
+
+    dialog.password_edit.setText("abcdefgh!")
+    dialog.confirm_edit.setText("abcdefgh!")
+    dialog._submit()
+    assert dialog.error_label.text() == "Include at least one uppercase letter."
+
+    dialog.password_edit.setText("Abcdefgh")
+    dialog.confirm_edit.setText("Abcdefgh")
+    dialog._submit()
+    assert dialog.error_label.text() == "Include at least one special symbol."
+
+    dialog.password_edit.setText("Abcd123!")
+    dialog.confirm_edit.setText("Abcd123!")
+    dialog._submit()
+    assert client.registrations == [("Person", "person@example.test", "Abcd123!")]
+    assert dialog.result() == QDialog.Accepted
+    dialog.deleteLater()
+
+
+def test_desktop_password_recovery_dialog_flow(app):
+    client = FakeAuthClient()
+    dialog = LoginDialog(client)
+    dialog._set_mode("forgot")
+    dialog.email_edit.setText("person@example.test")
+    dialog._submit()
+    assert "backend.reset_password" in dialog.error_label.text()
+    assert "person@example.test" in dialog.error_label.text()
+    assert client.forgot_requests == []
+    dialog.deleteLater()
+
+
+def test_desktop_profile_button_shows_current_account_and_close_keeps_session(env):
+    client = FakeAuthClient()
+    window = MainWindow(env.state, env.controller, client)
+    assert window.profile_button is not None
+    assert window.profile_button.text() == "👤  Person"
+    assert window.profile_button.toolTip() == "person@example.test"
+
+    window.really_quit = True
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert event.isAccepted()
+    assert client.logout_calls == 0
+    window.deleteLater()
+
+
+def test_custom_action_is_created_for_an_enrolled_gesture_and_persisted(env):
+    gesture = CustomGesture("custom:rock", "Rock", [0.0], 0.9)
+    env.state.profile.custom.append(gesture)
+    dialog = CustomActionDialog(env.window, env.state, env.controller)
+    dialog.name_edit.setText("Open calendar")
+    dialog.description_edit.setText("Open my calendar website")
+    dialog.gesture_combo.setCurrentIndex(dialog.gesture_combo.findData(gesture.id))
+    dialog.editor.add_step(Step(URL, "https://calendar.example.test"))
+
+    dialog.save()
+
+    action = env.state.profile.custom_actions[0]
+    assert dialog.result() == QDialog.Accepted
+    assert action.gesture_id == gesture.id
+    assert action.description == "Open my calendar website"
+    assert saved(env).custom_actions == [action]
+    dialog.deleteLater()
+
+
+def test_theme_selection_persists_and_system_mode_follows_scheme(env, app):
+    settings = env.window.settings
+    settings.theme_selector.setCurrentIndex(settings.theme_selector.findData("light"))
+    assert env.state.profile.general.theme_mode == "light"
+    assert saved(env).general.theme_mode == "light"
+    assert theme.BG == "#f3f6f7"
+    assert theme.BG in app.styleSheet()
+    theme.apply(app, saved(env).general.theme_mode)
+    assert theme.BG == "#f3f6f7"
+
+    settings.theme_selector.setCurrentIndex(settings.theme_selector.findData("system"))
+    theme._system_color_scheme_changed(Qt.ColorScheme.Light)
+    assert theme.BG == "#f3f6f7"
+    theme._system_color_scheme_changed(Qt.ColorScheme.Dark)
+    assert theme.BG == "#14171a"
+    assert saved(env).general.theme_mode == "system"
+    theme.apply(app, "dark")
+
+
 class FakeEngine:
     def __init__(self):
         self.sampler = None
@@ -108,6 +227,26 @@ class FakeEngine:
 
     def set_profile(self, profile):
         self.profiles.append(profile)
+
+
+class FakeAuthClient:
+    def __init__(self):
+        self.logins = []
+        self.registrations = []
+        self.forgot_requests = []
+        self.current_user = {"email": "person@example.test", "name": "Person"}
+        self.active_email = "person@example.test"
+        self.account_emails = ["person@example.test"]
+        self.logout_calls = 0
+
+    def login(self, email, password):
+        self.logins.append((email, password))
+
+    def register(self, name, email, password):
+        self.registrations.append((name, email, password))
+
+    def logout(self):
+        self.logout_calls += 1
 
 
 # Gesture guide and pictures
@@ -215,7 +354,8 @@ def test_mouse_gestures_lead_the_list_and_click_has_nothing_to_change(env):
 
 
 def test_default_gestures_say_what_they_open(env):
-    assert gesture_summary(env.state, "open_app") == "Open File Explorer"
+    expected_app = {"win32": "Open File Explorer", "darwin": "Open Finder"}.get(sys.platform, "Open Home folder")
+    assert gesture_summary(env.state, "open_app") == expected_app
     assert gesture_summary(env.state, "open_website") == "Open www.google.com"
     assert gesture_summary(env.state, "double_click") == "Double click where the cursor is"
 
@@ -885,6 +1025,7 @@ def test_step_list_add_move_remove():
         Step(URL, "https://example.com"),
         Step(TEXT, "  spaces kept  "),
         Step(WAIT, "750"),
+        Step(VOLUME, "70"),
     ],
 )
 def test_each_step_type_round_trips_through_its_row(step):

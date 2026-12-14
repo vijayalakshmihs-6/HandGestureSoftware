@@ -59,6 +59,10 @@ class ProfileRouter:
         if app is not None and gesture_id in app.overrides:
             return app.overrides[gesture_id]
         binding = self._binding(gesture_id)
+        if binding is not None and gesture_id not in BUILTINS:
+            action = self.profile.custom_action_for(gesture_id)
+            if action is not None:
+                return action.steps
         return binding.steps if binding else []
 
     def fire(self, gesture_id: str) -> tuple[bool, str]:
@@ -72,7 +76,9 @@ class ProfileRouter:
         reason = self.runner.run(steps)
         if reason is not None:
             return False, reason
-        return True, describe_outcome(steps)
+        action = self.profile.custom_action_for(gesture_id) if gesture_id not in BUILTINS else None
+        outcome = describe_outcome(steps)
+        return True, f"{action.name}: {outcome}" if action is not None and steps is action.steps else outcome
 
     def cancel(self) -> None:
         self.runner.cancel()

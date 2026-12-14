@@ -54,6 +54,12 @@ class FakeOS:
     def double_click(self):
         self.mouse.append("double")
 
+    def mouse_action(self, action):
+        self.mouse.append(action)
+
+    def scroll(self, direction, speed):
+        self.mouse.append(("scroll", direction, speed))
+
     def get_volume(self):
         return self.volume
 

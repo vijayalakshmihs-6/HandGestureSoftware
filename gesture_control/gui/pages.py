@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QComboBox,
     QDialog,
@@ -25,9 +26,10 @@ from PySide6.QtWidgets import (
 
 from gesture_control import __version__, app_watch, shell_integration
 from gesture_control.custom_gestures import READY_POSES
+from gesture_control.gui import theme
 from gesture_control.gui import widgets as ui
 from gesture_control.gui.capture_dialog import CalibrationDialog
-from gesture_control.gui.editors import GestureEditor, StepsDialog, missing_permissions
+from gesture_control.gui.editors import CustomActionDialog, GestureEditor, StepsDialog, missing_permissions
 from gesture_control.gui.illustrations import (
     GENERAL_TIPS,
     GUIDE_STEPS,
@@ -382,6 +384,23 @@ class GesturesPage(Page):
             self.rows.addWidget(self._custom_row(gesture))
 
         self.rows.addSpacing(10)
+        action_header = QHBoxLayout()
+        action_header.addWidget(label("Personalized Actions", "section"), 1)
+        self.create_action_button = button("Create Custom Action", self.create_custom_action, "primary")
+        self.create_action_button.setEnabled(bool(profile.custom))
+        self.create_action_button.setToolTip(
+            "Enroll a gesture first to assign a personalized action." if not profile.custom else ""
+        )
+        action_header.addWidget(self.create_action_button)
+        self.rows.addLayout(action_header)
+        if not profile.custom:
+            self.rows.addWidget(label("Enroll a gesture before creating an action for it.", "muted"))
+        elif not profile.custom_actions:
+            self.rows.addWidget(label("No personalized actions yet.", "muted"))
+        for action in profile.custom_actions:
+            self.rows.addWidget(self._custom_action_row(action))
+
+        self.rows.addSpacing(10)
         self.rows.addWidget(label("More gestures you can add", "section"))
         self.rows.addWidget(label("Pick one, choose what it does, and you're done. No recording needed.", "muted"))
         grid = QGridLayout()
@@ -493,14 +512,39 @@ class GesturesPage(Page):
         layout.addWidget(custom_picture(gesture))
         pose = READY_POSES.get(gesture.pose_id)
         how = pose.how if pose else "Your recorded pose"
-        summary = "Turned off" if not gesture.enabled else describe_steps(gesture.steps)
+        action = self.state.profile.custom_action_for(gesture.id)
+        if not gesture.enabled:
+            summary = "Turned off"
+        elif action is not None:
+            summary = f"{action.name}: {describe_steps(action.steps)}"
+        else:
+            summary = describe_steps(gesture.steps)
         self._add_text(layout, gesture.name, how, summary, self._missing(gesture.id, gesture))
         layout.addWidget(button("Change", lambda: self.edit(gesture.id)))
         layout.addWidget(button("Delete", lambda: self.delete(gesture.id), "danger"))
         return row
 
+    def _custom_action_row(self, action) -> QWidget:
+        row, layout = self._row_frame()
+        row.setProperty("custom_action_id", action.id)
+        toggle = Toggle(action.enabled, "Turn this personalized action on or off.")
+        toggle.toggled.connect(lambda on: self._set_enabled(action, on))
+        layout.addWidget(toggle)
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        text.addWidget(label(action.name, "rowTitle"))
+        detail = action.description or describe_steps(action.steps)
+        text.addWidget(label(detail, "muted", wrap=True))
+        assigned = self.state.profile.gesture_name(action.gesture_id)
+        text.addWidget(label(f"Gesture: {assigned}  ·  {describe_steps(action.steps)}", "accentText", wrap=True))
+        layout.addLayout(text, 1)
+        layout.addWidget(button("Edit", lambda: self.edit_custom_action(action)))
+        layout.addWidget(button("Delete", lambda: self.delete_custom_action(action), "danger"))
+        return row
+
     def _missing(self, gesture_id: str, binding) -> list[str]:
-        permissions = missing_permissions(self.state, binding.steps)
+        steps = self.state.profile.steps_for(gesture_id) if gesture_id not in BUILTINS else binding.steps
+        permissions = missing_permissions(self.state, steps)
         mode_needs = "volume" if gesture_id == "volume_mode" else "mouse" if gesture_id in _MOUSE_GESTURES else None
         if mode_needs and not self.state.profile.permissions.get(mode_needs):
             permissions.append(mode_needs)
@@ -508,6 +552,22 @@ class GesturesPage(Page):
 
     def _set_enabled(self, binding, on: bool) -> None:
         binding.enabled = on
+        self.state.save()
+
+    def create_custom_action(self) -> None:
+        if ui.run_dialog(CustomActionDialog(self, self.state, self.controller)) == QDialog.Accepted:
+            ui.notify(self, "Action saved", "The personalized action is assigned to its enrolled gesture.")
+
+    def edit_custom_action(self, action) -> None:
+        if ui.run_dialog(CustomActionDialog(self, self.state, self.controller, action)) == QDialog.Accepted:
+            ui.notify(self, "Action saved", f'"{action.name}" has been updated.')
+
+    def delete_custom_action(self, action) -> None:
+        if not ui.confirm(self, "Delete action", f'Delete "{action.name}"? Its gesture will keep its previous action.'):
+            return
+        self.state.profile.custom_actions = [
+            item for item in self.state.profile.custom_actions if item.id != action.id
+        ]
         self.state.save()
 
     def add(self, pose_id: str | None = None) -> None:
@@ -528,6 +588,9 @@ class GesturesPage(Page):
             return
         profile = self.state.profile
         profile.custom = [g for g in profile.custom if g.id != gesture_id]
+        profile.custom_actions = [
+            action for action in profile.custom_actions if action.gesture_id != gesture_id
+        ]
         for app in profile.apps:
             app.overrides.pop(gesture_id, None)
         self.state.save()
@@ -823,6 +886,21 @@ class SettingsPage(Page):
         self.controller = controller
         general = state.profile.general
 
+        appearance = card()
+        appearance_form = QFormLayout(appearance)
+        appearance_form.setContentsMargins(16, 14, 16, 14)
+        appearance_form.setHorizontalSpacing(24)
+        self.theme_selector = QComboBox()
+        self.theme_selector.addItem("System Default", "system")
+        self.theme_selector.addItem("Light", "light")
+        self.theme_selector.addItem("Dark", "dark")
+        self.theme_selector.setCurrentIndex(
+            max(self.theme_selector.findData(general.theme_mode), 0)
+        )
+        self.theme_selector.currentIndexChanged.connect(self._set_theme)
+        appearance_form.addRow("Application appearance", self.theme_selector)
+        self.body.addWidget(appearance)
+
         behaviour = card()
         form = QFormLayout(behaviour)
         form.setContentsMargins(16, 14, 16, 14)
@@ -919,6 +997,15 @@ class SettingsPage(Page):
 
     def _set(self, attr: str, value) -> None:
         setattr(self.state.profile.general, attr, value)
+        self.state.save()
+
+    def _set_theme(self, _index: int = -1) -> None:
+        mode = self.theme_selector.currentData()
+        application = QApplication.instance()
+        if application is None:
+            raise RuntimeError("The application is not available to apply the selected theme.")
+        theme.apply(application, mode)
+        self.state.profile.general.theme_mode = mode
         self.state.save()
 
     def _sync_pin_controls(self) -> None:

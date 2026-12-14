@@ -28,12 +28,16 @@ from gesture_control.steps import (
     APP,
     HOTKEY,
     MAX_WAIT_MS,
+    MOUSE,
+    MOUSE_ACTIONS,
+    SCROLL,
     STEP_TYPES,
     SYSTEM,
     SYSTEM_ACTIONS,
     TEXT,
     URL,
     WAIT,
+    VOLUME,
     Step,
     StepRunner,
     app_name,
@@ -107,6 +111,23 @@ class StepRow(QWidget):
         self.wait_spin.setSingleStep(100)
         self.wait_spin.setSuffix(" ms")
         self.wait_spin.setValue(500)
+        self.volume_spin = QSpinBox()
+        self.volume_spin.setRange(0, 100)
+        self.volume_spin.setSuffix("%")
+        self.mouse_combo = QComboBox()
+        for key, name in MOUSE_ACTIONS.items():
+            self.mouse_combo.addItem(name, key)
+        scroll_box = QWidget()
+        scroll_layout = QHBoxLayout(scroll_box)
+        scroll_layout.setContentsMargins(0, 0, 0, 0)
+        self.scroll_direction = QComboBox()
+        self.scroll_direction.addItem("Up", "up")
+        self.scroll_direction.addItem("Down", "down")
+        self.scroll_speed = QSpinBox()
+        self.scroll_speed.setRange(1, 10)
+        self.scroll_speed.setSuffix(" speed")
+        scroll_layout.addWidget(self.scroll_direction, 1)
+        scroll_layout.addWidget(self.scroll_speed)
 
         self.stack = QStackedWidget()
         self._pages = {
@@ -116,6 +137,9 @@ class StepRow(QWidget):
             URL: self.url_edit,
             TEXT: self.text_edit,
             WAIT: self.wait_spin,
+            MOUSE: self.mouse_combo,
+            SCROLL: scroll_box,
+            VOLUME: self.volume_spin,
         }
         for page in self._pages.values():
             self.stack.addWidget(page)
@@ -132,7 +156,7 @@ class StepRow(QWidget):
         self.stack.setCurrentWidget(self._pages[self.type_combo.currentData()])
 
     def _browse(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Choose an app", "", "Apps (*.exe *.lnk *.bat *.cmd);;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Choose an app", "", "Apps (*.exe *.lnk *.app)")
         if path:
             self.app_edit.setText(path)
 
@@ -151,6 +175,15 @@ class StepRow(QWidget):
             self.text_edit.setText(step.value)
         elif step.type == WAIT and step.value.isdigit():
             self.wait_spin.setValue(int(step.value))
+        elif step.type == VOLUME and step.value.isdecimal():
+            self.volume_spin.setValue(int(step.value))
+        elif step.type == MOUSE:
+            self.mouse_combo.setCurrentIndex(max(self.mouse_combo.findData(step.value), 0))
+        elif step.type == SCROLL:
+            direction, separator, speed = step.value.partition(":")
+            self.scroll_direction.setCurrentIndex(max(self.scroll_direction.findData(direction), 0))
+            if separator and speed.isdigit():
+                self.scroll_speed.setValue(int(speed))
 
     def step(self) -> Step:
         kind = self.type_combo.currentData()
@@ -161,6 +194,9 @@ class StepRow(QWidget):
             URL: lambda: self.url_edit.text().strip(),
             TEXT: lambda: self.text_edit.text(),
             WAIT: lambda: str(self.wait_spin.value()),
+            MOUSE: lambda: self.mouse_combo.currentData(),
+            SCROLL: lambda: f"{self.scroll_direction.currentData()}:{self.scroll_speed.value()}",
+            VOLUME: lambda: str(self.volume_spin.value()),
         }[kind]()
         return Step(kind, value)
 
@@ -454,6 +490,136 @@ class StepsDialog(QDialog):
             self.error.setText(problem)
             return
         offer_permissions(self, self.state, self.editor.steps())
+        self.accept()
+
+
+class CustomActionDialog(QDialog):
+    """Creates or edits a named, safe sequence assigned to one enrolled gesture."""
+
+    def __init__(
+        self,
+        parent,
+        state: AppState,
+        controller: EngineController,
+        action=None,
+    ) -> None:
+        super().__init__(parent)
+        self.state = state
+        self.action = action
+        self.controller = controller
+        self.setWindowTitle("Edit custom action" if action else "Create custom action")
+        self.setMinimumWidth(620)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(label("Personalized action", "title"))
+        layout.addWidget(label("Choose an enrolled gesture, then build a safe action or sequence for it.", "muted", wrap=True))
+        form = QFormLayout()
+        self.name_edit = QLineEdit(action.name if action else "")
+        self.name_edit.setMaxLength(64)
+        self.name_edit.setPlaceholderText("For example: Open my calendar")
+        form.addRow("Action name", self.name_edit)
+        self.description_edit = QLineEdit(action.description if action else "")
+        self.description_edit.setMaxLength(240)
+        self.description_edit.setPlaceholderText("A short description of this action")
+        form.addRow("Description", self.description_edit)
+        self.gesture_combo = QComboBox()
+        self.gesture_combo.addItem("Choose an enrolled gesture", "")
+        assigned_elsewhere = {
+            item.gesture_id
+            for item in state.profile.custom_actions
+            if item.id != getattr(action, "id", None)
+        }
+        for gesture in state.profile.custom:
+            if gesture.id not in assigned_elsewhere or (
+                action is not None and gesture.id == action.gesture_id
+            ):
+                self.gesture_combo.addItem(gesture.name, gesture.id)
+        if action is not None:
+            selected = self.gesture_combo.findData(action.gesture_id)
+            if selected >= 0:
+                self.gesture_combo.setCurrentIndex(selected)
+        form.addRow("Enrolled gesture", self.gesture_combo)
+        self.enabled_toggle = ui.Toggle(action.enabled if action else True, "Turn this custom action on or off.")
+        form.addRow("Action enabled", self.enabled_toggle)
+        layout.addLayout(form)
+
+        self.editor = StepEditor(list(action.steps) if action else [])
+        layout.addWidget(label("Action steps", "section"))
+        layout.addWidget(self.editor)
+        self.error = label("", "error", wrap=True)
+        layout.addWidget(self.error)
+        buttons = QHBoxLayout()
+        self.tester = StepTester(self, state, controller)
+        self.tester.on_result = self.error.setText
+        buttons.addWidget(button("Try this action", self._try_steps))
+        buttons.addStretch(1)
+        buttons.addWidget(button("Cancel", self.reject))
+        buttons.addWidget(button("Save", self.save, "primary"))
+        layout.addLayout(buttons)
+
+    def _try_steps(self) -> None:
+        problem = self.editor.first_error()
+        if problem:
+            self.error.setText(problem)
+            return
+        steps = self.editor.steps()
+        if not steps:
+            self.error.setText("Add at least one action step.")
+            return
+        self.error.setText("Running in 3 seconds. Switch to the app you want to test in.")
+        self.tester.schedule(steps)
+
+    def save(self) -> None:
+        profile = self.state.profile
+        name = self.name_edit.text().strip()
+        if not name:
+            self.error.setText("Enter an action name.")
+            return
+        if len(name) > 64:
+            self.error.setText("Action names can be at most 64 characters.")
+            return
+        if not self.gesture_combo.currentData():
+            self.error.setText("Choose an enrolled gesture.")
+            return
+        problem = self.editor.first_error()
+        if problem:
+            self.error.setText(problem)
+            return
+        steps = self.editor.steps()
+        if not steps:
+            self.error.setText("Add at least one action step.")
+            return
+        description = self.description_edit.text().strip()
+        if not description:
+            self.error.setText("Enter a description for this action.")
+            return
+        if any(
+            item.id != getattr(self.action, "id", None)
+            and item.name.casefold() == name.casefold()
+            for item in profile.custom_actions
+        ):
+            self.error.setText("An action with this name already exists.")
+            return
+        offer_permissions(self, self.state, steps)
+        from gesture_control.profile import CustomAction, new_custom_action_id
+
+        if self.action is None:
+            self.action = CustomAction(
+                new_custom_action_id(),
+                name,
+                description,
+                self.gesture_combo.currentData(),
+                steps,
+                self.enabled_toggle.isChecked(),
+            )
+            profile.custom_actions.append(self.action)
+        else:
+            self.action.name = name
+            self.action.description = description
+            self.action.gesture_id = self.gesture_combo.currentData()
+            self.action.steps = steps
+            self.action.enabled = self.enabled_toggle.isChecked()
+        self.state.save()
         self.accept()
 
 

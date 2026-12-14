@@ -46,7 +46,7 @@ class Toggle(QCheckBox):
             track.setAlpha(110)
         p.setBrush(track)
         p.drawRoundedRect(QRectF(0, 0, self._W, self._H), self._H / 2, self._H / 2)
-        p.setBrush(QColor("#06201d" if on else theme.MUTED))
+        p.setBrush(QColor(theme.ON_ACCENT if on else theme.MUTED))
         x = self._W - self._H + 3 if on else 3
         p.drawEllipse(QRectF(x, 3, self._H - 6, self._H - 6))
 

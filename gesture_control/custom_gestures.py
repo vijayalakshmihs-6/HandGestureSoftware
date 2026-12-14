@@ -191,3 +191,19 @@ class CustomMatcher:
         distances = np.linalg.norm(self._templates - features, axis=1)
         best = int(np.argmin(distances))
         return self._ids[best] if distances[best] <= self._thresholds[best] else None
+
+
+def apply_custom_match(
+    reading: GestureReading,
+    world: np.ndarray,
+    raw_image: np.ndarray,
+    aspect: float,
+    thumb_out_ratio: float,
+    ready_gestures: dict[str, str],
+    matcher: CustomMatcher,
+    builtin_poses: dict[str, str],
+) -> None:
+    """Apply the shared recorded/ready-pose matching used by desktop and backend."""
+    features = pose_features(reading, world, raw_image, aspect)
+    ready = ready_pose_of(reading, world, raw_image, aspect, thumb_out_ratio)
+    reading.custom = ready_gestures.get(ready) or matcher.match(features) or builtin_poses.get(ready)

@@ -14,7 +14,12 @@ import numpy as np
 from config import AppConfig
 from gesture_control.actions import ActionMapper, MapperStatus, Mode, screen_fraction
 from gesture_control.capture import CameraStream
-from gesture_control.custom_gestures import CustomMatcher, pose_features, ready_pose_of
+from gesture_control.custom_gestures import (
+    CustomMatcher,
+    apply_custom_match,
+    pose_features,
+    ready_pose_of,
+)
 from gesture_control.detection import HandData, HandDetector
 from gesture_control.overlay import HudStats, Overlay
 from gesture_control.profile import BUILTINS, POSE_BUILTINS, Profile
@@ -108,11 +113,11 @@ class GestureEngine:
             return reading
         label_free = reading.gesture is Gesture.NONE or not self.profile.builtin_enabled(reading.gesture.value)
         if sampler is not None or label_free:
-            features = pose_features(reading, hand.world, hand.raw_image, hand.aspect)
-            ready = ready_pose_of(
-                reading, hand.world, hand.raw_image, hand.aspect, self.cfg.recognizer.fist_thumb_max_ratio
-            )
             if sampler is not None:
+                features = pose_features(reading, hand.world, hand.raw_image, hand.aspect)
+                ready = ready_pose_of(
+                    reading, hand.world, hand.raw_image, hand.aspect, self.cfg.recognizer.fist_thumb_max_ratio
+                )
                 sampler.features.append(features)
                 sampler.labels.append(reading.gesture)
                 sampler.pinch_ratios.append(reading.pinch_ratio)
@@ -120,8 +125,15 @@ class GestureEngine:
                 sampler.ready_poses.append(ready)
             elif label_free:
                 # Your own gestures come first, in case one recorded earlier looks like a built-in pose.
-                reading.custom = (
-                    self.ready_gestures.get(ready) or self.matcher.match(features) or self.builtin_poses.get(ready)
+                apply_custom_match(
+                    reading,
+                    hand.world,
+                    hand.raw_image,
+                    hand.aspect,
+                    self.cfg.recognizer.fist_thumb_max_ratio,
+                    self.ready_gestures,
+                    self.matcher,
+                    self.builtin_poses,
                 )
         return reading
 

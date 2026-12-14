@@ -285,9 +285,6 @@ def frame_at(scene: Scene, t: float) -> Key:
     )
 
 
-_SKIN = QColor("#dde6e8")
-_OUTLINE = QColor(theme.CARD)
-_ACCENT = QColor(theme.ACCENT)
 _FINGER_WIDTH = 10.5
 _THUMB_WIDTH = 11.0
 
@@ -304,7 +301,7 @@ def _draw_digit(p: QPainter, line: Line, width: float, color: QColor) -> None:
     path = QPainterPath(QPointF(*line[0]))
     for point in line[1:]:
         path.lineTo(QPointF(*point))
-    for pen_width, pen_color in ((width + 2.2, _OUTLINE), (width, color)):
+    for pen_width, pen_color in ((width + 2.2, QColor(theme.CARD)), (width, color)):
         p.setPen(QPen(pen_color, pen_width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.setBrush(Qt.NoBrush)
         p.drawPath(path)
@@ -320,13 +317,14 @@ def draw_hand(p: QPainter, pose: Pose, highlighted=(), highlight: float = 0.0) -
     palm.cubicTo(31, 82, 26, 72, 26, 57)
 
     # Forearm, then palm; fingers go on top, and the thumb on top of those to fold across them.
-    p.setPen(QPen(_OUTLINE, 2.2))
-    p.setBrush(_SKIN.darker(112))
+    skin = QColor(theme.HAND)
+    p.setPen(QPen(QColor(theme.CARD), 2.2))
+    p.setBrush(skin.darker(112))
     p.drawRoundedRect(QRectF(40, 80, 24, 26), 5, 5)
-    p.setBrush(_SKIN)
+    p.setBrush(skin)
     p.drawPath(palm)
     for name in ("pinky", "ring", "middle", "index", "thumb"):
-        color = _mix(_SKIN, _ACCENT, highlight) if name in highlighted else _SKIN
+        color = _mix(skin, QColor(theme.ACCENT), highlight) if name in highlighted else skin
         _draw_digit(p, getattr(pose, name), _THUMB_WIDTH if name == "thumb" else _FINGER_WIDTH, color)
 
 
@@ -334,10 +332,10 @@ def _draw_arrow(p: QPainter, direction: str) -> None:
     sign = 1 if direction == "right" else -1
     y = 7.0
     tail, head = 50 - 24 * sign, 50 + 24 * sign
-    p.setPen(QPen(_ACCENT, 3.0, Qt.SolidLine, Qt.RoundCap))
+    p.setPen(QPen(QColor(theme.ACCENT), 3.0, Qt.SolidLine, Qt.RoundCap))
     p.drawLine(QPointF(tail, y), QPointF(head, y))
     p.setPen(Qt.NoPen)
-    p.setBrush(_ACCENT)
+    p.setBrush(QColor(theme.ACCENT))
     p.drawPolygon(QPolygonF([QPointF(head + 6 * sign, y), QPointF(head - 2 * sign, y - 5), QPointF(head - 2 * sign, y + 5)]))
 
 
@@ -347,20 +345,20 @@ def _draw_level(p: QPainter, level: float) -> None:
     p.setBrush(Qt.NoBrush)
     p.drawRoundedRect(QRectF(x, top, width, height), 2, 2)
     p.setPen(Qt.NoPen)
-    p.setBrush(_ACCENT)
+    p.setBrush(QColor(theme.ACCENT))
     filled = height * max(min(level, 1.0), 0.0)
     p.drawRoundedRect(QRectF(x + 1, top + height - filled, width - 2, filled), 1.5, 1.5)
 
 
 def _draw_cursor(p: QPainter, x: float, y: float) -> None:
     points = [(0, 0), (0, 11), (2.8, 8.4), (5, 13), (7, 12), (4.8, 7.6), (8.4, 7.6)]
-    p.setPen(QPen(_OUTLINE, 0.8))
-    p.setBrush(QColor("white"))
+    p.setPen(QPen(QColor(theme.CARD), 0.8))
+    p.setBrush(QColor(theme.WHITE))
     p.drawPolygon(QPolygonF([QPointF(x + a, y + b) for a, b in points]))
 
 
 def _draw_ring(p: QPainter, x: float, y: float, progress: float, radius: float) -> None:
-    color = QColor(_ACCENT)
+    color = QColor(theme.ACCENT)
     color.setAlphaF(max(1.0 - progress * 0.75, 0.0))
     p.setPen(QPen(color, 1.8))
     p.setBrush(Qt.NoBrush)
@@ -400,11 +398,11 @@ def draw_frame(p: QPainter, scene: Scene, frame: Key) -> None:
 def draw_outline(p: QPainter, outline: list[list[float]]) -> None:
     """Draws a recorded hand, given landmarks fitted to a 0 to 1 box, in 100x100 space."""
     points = [QPointF(10 + x * 80, 10 + y * 80) for x, y in outline]
-    p.setPen(QPen(_ACCENT, 3.0, Qt.SolidLine, Qt.RoundCap))
+    p.setPen(QPen(QColor(theme.ACCENT), 3.0, Qt.SolidLine, Qt.RoundCap))
     for a, b in HAND_CONNECTIONS:
         p.drawLine(points[a], points[b])
     p.setPen(Qt.NoPen)
-    p.setBrush(_SKIN)
+    p.setBrush(QColor(theme.HAND))
     for point in points:
         p.drawEllipse(point, 2.2, 2.2)
 

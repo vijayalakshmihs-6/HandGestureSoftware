@@ -26,9 +26,11 @@ from gesture_control.profile import (
     DEFAULT_WEBSITE,
     SCOPE_CONNECTED,
     ConnectedApp,
+    CustomAction,
     CustomGesture,
     Profile,
     load_profile,
+    new_custom_action_id,
     new_custom_id,
     save_profile,
 )
@@ -37,10 +39,13 @@ from gesture_control.router import ProfileRouter
 from gesture_control.steps import (
     APP,
     HOTKEY,
+    MOUSE,
+    SCROLL,
     SYSTEM,
     TEXT,
     URL,
     WAIT,
+    VOLUME,
     Step,
     StepRunner,
     describe_step,
@@ -129,8 +134,18 @@ def test_bad_shortcuts_are_rejected(text):
         (Step(WAIT, "0"), False),
         (Step(WAIT, "99999999"), False),
         (Step(WAIT, "soon"), False),
+        (Step(VOLUME, "0"), True),
+        (Step(VOLUME, "100"), True),
+        (Step(VOLUME, "101"), False),
+        (Step(VOLUME, "-1"), False),
+        (Step(VOLUME, "70.5"), False),
         (Step(APP, ""), False),
+        (Step(APP, "do_bad.cmd"), False),
         (Step(TEXT, ""), False),
+        (Step(MOUSE, "right_click"), True),
+        (Step(MOUSE, "launch_process"), False),
+        (Step(SCROLL, "up:10"), True),
+        (Step(SCROLL, "down:11"), False),
         (Step(TEXT, " "), True),
         (Step("run_command", "format c:"), False),
     ],
@@ -143,11 +158,12 @@ def test_steps_are_described_for_people():
     steps = [Step(HOTKEY, "ctrl+t"), Step(WAIT, "500"), Step(URL, "https://example.com/page")]
     assert describe_steps(steps) == "Ctrl+T  >  Wait 0.5s  >  Open example.com"
     assert describe_steps([]) == "Does nothing"
+    assert describe_step(Step(VOLUME, "70")) == "Set volume to 70%"
 
 
 def test_required_permissions():
-    steps = [Step(SYSTEM, "mute"), Step(WAIT, "5"), Step(URL, "https://a.b")]
-    assert required_permissions(steps) == {"keyboard", "websites"}
+    steps = [Step(SYSTEM, "mute"), Step(WAIT, "5"), Step(URL, "https://a.b"), Step(VOLUME, "70")]
+    assert required_permissions(steps) == {"keyboard", "websites", "volume"}
 
 
 def wait_for_worker(runner):
@@ -163,10 +179,25 @@ def test_runner_runs_a_sequence_in_order():
     assert os_ctl.log == [("keys", ["ctrl", "t"]), ("type", "hi"), ("url", "https://a.b")]
 
 
+def test_runner_sets_volume_to_the_requested_percentage():
+    os_ctl = FakeOS(volume=0.2)
+    runner = StepRunner(os_ctl, lambda _permission: True)
+    assert runner.run([Step(VOLUME, "70")]) is None
+    assert os_ctl.volume_sets == [0.7]
+
+
+def test_runner_executes_controlled_mouse_and_scroll_actions():
+    os_ctl = FakeOS()
+    runner = StepRunner(os_ctl, lambda _permission: True)
+    assert runner.run([Step(MOUSE, "right_click"), Step(SCROLL, "up:3")]) is None
+    wait_for_worker(runner)
+    assert os_ctl.mouse == ["right_click", ("scroll", "up", 3)]
+
+
 def test_a_bad_lone_step_is_reported_and_does_not_reach_the_engine():
     # Settings files can be edited by hand, and this runs on the engine thread.
     runner = StepRunner(FakeOS(), lambda p: True)
-    assert "failed" in runner.run([Step(HOTKEY, "ctrl+notakey")])
+    assert "invalid" in runner.run([Step(HOTKEY, "ctrl+notakey")])
 
 
 def test_typed_text_stays_out_of_the_activity_feed_and_the_log():
@@ -227,8 +258,16 @@ def full_profile() -> Profile:
     profile.permissions["typing"] = True
     profile.bindings["fist"].steps = [Step(HOTKEY, "ctrl+t"), Step(WAIT, "100")]
     profile.bindings["peace"].enabled = False
-    profile.custom.append(
-        CustomGesture(new_custom_id(), "Rock", [0.1, 0.2], 0.9, steps=[Step(TEXT, "hi")])
+    gesture = CustomGesture(new_custom_id(), "Rock", [0.1, 0.2], 0.9, steps=[Step(TEXT, "hi")])
+    profile.custom.append(gesture)
+    profile.custom_actions.append(
+        CustomAction(
+            new_custom_action_id(),
+            "Calendar",
+            "Open my calendar",
+            gesture.id,
+            [Step(URL, "https://calendar.example.test")],
+        )
     )
     profile.apps.append(ConnectedApp("Chrome", "chrome.exe", overrides={"fist": [Step(SYSTEM, "mute")]}))
     profile.scope = SCOPE_CONNECTED
@@ -243,6 +282,28 @@ def test_profile_survives_a_save_and_load(tmp_path):
     loaded, warning = load_profile(path)
     assert warning is None
     assert loaded == original
+
+
+def test_custom_action_runs_for_its_enrolled_gesture_and_survives_restart(tmp_path):
+    gesture = CustomGesture("custom:rock", "Rock", [0.1], 0.9, steps=[Step(SYSTEM, "mute")])
+    action = CustomAction(
+        "action:calendar",
+        "Open calendar",
+        "Open my calendar website",
+        gesture.id,
+        [Step(SCROLL, "down:4")],
+    )
+    profile = Profile(custom=[gesture], custom_actions=[action])
+    path = tmp_path / "settings.json"
+    save_profile(profile, path)
+    loaded, warning = load_profile(path)
+    assert warning is None
+
+    mapper, os_ctl, _ = make_mapper(loaded)
+    hold_custom(mapper, 100.0, gesture.id)
+
+    assert os_ctl.mouse == [("scroll", "down", 4)]
+    assert mapper._flash == "Open calendar: Scroll down (speed 4)"
 
 
 def test_missing_settings_give_defaults(tmp_path):
@@ -752,6 +813,8 @@ def test_pose_taken_by():
 def test_app_names_read_plainly():
     assert describe_step(Step(APP, "explorer.exe")) == "Open File Explorer"
     assert describe_step(Step(APP, r"C:\Apps\Notes.exe")) == "Open Notes"
+    assert describe_step(Step(APP, "/System/Library/CoreServices/Finder.app")) == "Open Finder"
+    assert describe_step(Step(APP, str(Path.home()))) == "Open Home folder"
 
 
 def test_ready_and_recorded_gestures_work_side_by_side():

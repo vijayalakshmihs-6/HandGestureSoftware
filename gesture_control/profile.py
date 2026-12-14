@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from config import ROOT, ActionConfig
-from gesture_control.steps import APP, SYSTEM, URL, Step
+from gesture_control.steps import APP, SYSTEM, URL, Step, validate_step
 
 log = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ class PermissionInfo:
 PERMISSIONS = {
     "camera": PermissionInfo("Camera", "See your hand through the webcam. Frames are never saved.", True),
     "keyboard": PermissionInfo("Keyboard shortcuts", "Press media keys and shortcuts.", True),
-    "mouse": PermissionInfo("Mouse control", "Move the cursor and click in air mouse mode.", True),
+    "mouse": PermissionInfo("Mouse control", "Move the cursor, click and scroll.", True),
     "volume": PermissionInfo("System volume", "Change the volume with the pinch gesture.", True),
     "open_apps": PermissionInfo("Open apps", "Launch the apps that your gestures are set to open.", True),
     "websites": PermissionInfo("Open websites", "Open the web addresses that your gestures are set to open.", True),
@@ -95,6 +95,17 @@ class CustomGesture:
     outline: list[list[float]] = field(default_factory=list)
     # Set for a pose from the ready-made list, which has no recording.
     pose_id: str = ""
+    sample_count: int = 0
+
+
+@dataclass
+class CustomAction:
+    id: str
+    name: str
+    description: str
+    gesture_id: str
+    steps: list[Step] = field(default_factory=list)
+    enabled: bool = True
 
 
 @dataclass
@@ -117,6 +128,7 @@ class GeneralSettings:
     practice_mode: bool = False
     swipe_distance: float = 0.22
     show_welcome: bool = True
+    theme_mode: str = "dark"
 
 
 def default_bindings(actions: ActionConfig | None = None) -> dict[str, Binding]:
@@ -152,6 +164,7 @@ class Profile:
     apps: list[ConnectedApp] = field(default_factory=list)
     scope: str = SCOPE_ALL
     general: GeneralSettings = field(default_factory=GeneralSettings)
+    custom_actions: list[CustomAction] = field(default_factory=list)
 
     def gesture_name(self, gesture_id: str) -> str:
         if gesture_id in BUILTINS:
@@ -163,6 +176,19 @@ class Profile:
 
     def find_custom(self, gesture_id: str) -> CustomGesture | None:
         return next((g for g in self.custom if g.id == gesture_id), None)
+
+    def custom_action_for(self, gesture_id: str) -> CustomAction | None:
+        return next(
+            (action for action in self.custom_actions if action.enabled and action.gesture_id == gesture_id),
+            None,
+        )
+
+    def steps_for(self, gesture_id: str) -> list[Step]:
+        action = self.custom_action_for(gesture_id)
+        if action is not None:
+            return action.steps
+        gesture = self.find_custom(gesture_id)
+        return gesture.steps if gesture is not None else []
 
     def gesture_using_pose(self, pose_id: str, ignore_id: str | None = None) -> CustomGesture | None:
         """The custom gesture already using a ready-made pose, if any."""
@@ -220,13 +246,17 @@ class Profile:
         if permission == "mouse" and self.bindings["pointer_mode"].enabled:
             names.append(BUILTINS["pointer_mode"].name)
         for gesture in self.custom:
-            if gesture.enabled and permission in required_permissions(gesture.steps):
+            if gesture.enabled and permission in required_permissions(self.steps_for(gesture.id)):
                 names.append(gesture.name)
         return names
 
 
 def new_custom_id() -> str:
     return "custom:" + uuid.uuid4().hex[:10]
+
+
+def new_custom_action_id() -> str:
+    return "action:" + uuid.uuid4().hex[:10]
 
 
 def _steps_from(data: list) -> list[Step]:
@@ -258,9 +288,22 @@ def profile_from_dict(data: dict) -> Profile:
             cooldown_s=float(g.get("cooldown_s", 1.0)),
             outline=[[float(x), float(y)] for x, y in g.get("outline", [])],
             pose_id=str(g.get("pose_id", "")),
+            sample_count=max(0, int(g.get("sample_count", 0))),
         )
         for g in data.get("custom", [])
     ]
+    profile.custom_actions = [
+        CustomAction(
+            id=str(action["id"]),
+            name=str(action["name"]),
+            description=str(action.get("description", "")),
+            gesture_id=str(action["gesture_id"]),
+            steps=_steps_from(action.get("steps", [])),
+            enabled=bool(action.get("enabled", True)),
+        )
+        for action in data.get("custom_actions", [])
+    ]
+    _validate_custom_actions(profile)
     # Settings from before a pose had a built-in use: your own gesture on that pose keeps it.
     for key, pose_id in POSE_BUILTINS.items():
         if key not in data.get("bindings", {}) and profile.gesture_using_pose(pose_id) is not None:
@@ -276,11 +319,44 @@ def profile_from_dict(data: dict) -> Profile:
     ]
     if data.get("scope") in (SCOPE_ALL, SCOPE_CONNECTED):
         profile.scope = data["scope"]
-    known = GeneralSettings.__dataclass_fields__
+    general_data = {k: v for k, v in data.get("general", {}).items() if k in GeneralSettings.__dataclass_fields__}
+    if general_data.get("theme_mode", "dark") not in {"dark", "light", "system"}:
+        raise ValueError("The saved application theme is invalid.")
     profile.general = GeneralSettings(
-        **{k: v for k, v in data.get("general", {}).items() if k in known}
+        **general_data
     )
     return profile
+
+
+def _validate_custom_actions(profile: Profile) -> None:
+    """Reject malformed or ambiguous actions loaded from an edited profile file."""
+    gesture_ids = {gesture.id for gesture in profile.custom}
+    action_ids: set[str] = set()
+    action_names: set[str] = set()
+    assigned_gestures: set[str] = set()
+    for action in profile.custom_actions:
+        normalized_name = action.name.strip().casefold()
+        if not action.id or action.id in action_ids:
+            raise ValueError("A personalized action has a missing or duplicate ID.")
+        if not normalized_name or len(action.name) > 64:
+            raise ValueError("A personalized action name must be 1 to 64 characters.")
+        if normalized_name in action_names:
+            raise ValueError("Personalized action names must be unique.")
+        if not action.description.strip() or len(action.description) > 240:
+            raise ValueError("A personalized action description must be provided and cannot exceed 240 characters.")
+        if action.gesture_id not in gesture_ids:
+            raise ValueError("A personalized action must be assigned to an enrolled gesture.")
+        if action.gesture_id in assigned_gestures:
+            raise ValueError("An enrolled gesture can have only one personalized action.")
+        if not action.steps:
+            raise ValueError("A personalized action must contain at least one step.")
+        for number, step in enumerate(action.steps, start=1):
+            problem = validate_step(step)
+            if problem:
+                raise ValueError(f"Personalized action step {number} is invalid: {problem}")
+        action_ids.add(action.id)
+        action_names.add(normalized_name)
+        assigned_gestures.add(action.gesture_id)
 
 
 def load_profile(path: Path = PROFILE_PATH) -> tuple[Profile, str | None]:

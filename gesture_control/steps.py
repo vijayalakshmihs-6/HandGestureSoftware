@@ -6,6 +6,7 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlparse
 
 from gesture_control.os_control import KEY_ALIASES, is_valid_key
@@ -20,6 +21,16 @@ TEXT = "text"
 APP = "app"
 URL = "url"
 WAIT = "wait"
+MOUSE = "mouse"
+SCROLL = "scroll"
+VOLUME = "volume"
+MAX_SCROLL_SPEED = 10
+MOUSE_ACTIONS = {
+    "left_click": "Left click",
+    "right_click": "Right click",
+    "middle_click": "Middle click",
+    "double_click": "Double click",
+}
 
 # Display label and the permission each step type needs (None: no permission needed).
 STEP_TYPES = {
@@ -29,6 +40,9 @@ STEP_TYPES = {
     URL: ("Open website", "websites"),
     TEXT: ("Type text", "typing"),
     WAIT: ("Wait", None),
+    MOUSE: ("Mouse action", "mouse"),
+    SCROLL: ("Scroll", "mouse"),
+    VOLUME: ("Set volume", "volume"),
 }
 
 SYSTEM_ACTIONS = {
@@ -61,10 +75,13 @@ _APP_NAMES = {"explorer.exe": "File Explorer"}
 
 
 def app_name(path: str) -> str:
-    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    # The default "app" on Linux is the home folder, whose name is just the user name.
+    if path and path.rstrip("/\\") == str(Path.home()).rstrip("/\\"):
+        return "Home folder"
+    name = path.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1]
     if name.lower() in _APP_NAMES:
         return _APP_NAMES[name.lower()]
-    return name.rsplit(".", 1)[0] if name.lower().endswith((".exe", ".lnk")) else name
+    return name.rsplit(".", 1)[0] if name.lower().endswith((".exe", ".lnk", ".app")) else name
 
 
 def parse_chord(text: str) -> list[str]:
@@ -95,7 +112,13 @@ def validate_step(step: Step) -> str | None:
             return str(exc)
         return None
     if step.type == APP:
-        return None if value else "Choose an app to open."
+        if not value:
+            return "Choose an app to open."
+        if len(value) > 1024:
+            return "The app path cannot be longer than 1024 characters."
+        if Path(value).suffix.casefold() in {".bat", ".cmd", ".ps1", ".py", ".pyw", ".sh", ".vbs", ".js"}:
+            return "Choose an installed application, not a script or command file."
+        return None
     if step.type == URL:
         parsed = urlparse(value)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -106,6 +129,22 @@ def validate_step(step: Step) -> str | None:
     if step.type == WAIT:
         if not value.isdigit() or not 0 < int(value) <= MAX_WAIT_MS:
             return f"Wait time must be 1 to {MAX_WAIT_MS} milliseconds."
+        return None
+    if step.type == VOLUME:
+        if not value.isdecimal() or not 0 <= int(value) <= 100:
+            return "Volume must be a whole percentage from 0 to 100."
+        return None
+    if step.type == MOUSE:
+        return None if value in MOUSE_ACTIONS else "Choose a mouse action."
+    if step.type == SCROLL:
+        direction, separator, speed = value.partition(":")
+        if (
+            not separator
+            or direction not in {"up", "down"}
+            or not speed.isdigit()
+            or not 1 <= int(speed) <= MAX_SCROLL_SPEED
+        ):
+            return f"Choose a scroll direction and speed from 1 to {MAX_SCROLL_SPEED}."
         return None
     return f"Unknown step type '{step.type}'."
 
@@ -124,6 +163,13 @@ def describe_step(step: Step) -> str:
         return f'Type "{preview}"'
     if step.type == WAIT:
         return f"Wait {int(step.value) / 1000:g}s" if step.value.isdigit() else "Wait"
+    if step.type == VOLUME:
+        return f"Set volume to {step.value}%"
+    if step.type == MOUSE:
+        return MOUSE_ACTIONS.get(step.value, "Mouse action")
+    if step.type == SCROLL:
+        direction, _, speed = step.value.partition(":")
+        return f"Scroll {direction} (speed {speed})"
     return step.type
 
 
@@ -145,7 +191,7 @@ def required_permissions(steps: list[Step]) -> set[str]:
 class StepRunner:
     """Runs step lists. A lone instant step runs inline; anything longer gets a worker thread."""
 
-    _INSTANT = (SYSTEM, HOTKEY)
+    _INSTANT = (SYSTEM, HOTKEY, MOUSE, SCROLL, VOLUME)
 
     def __init__(self, os_ctl, is_allowed: Callable[[str], bool]) -> None:
         self.os = os_ctl
@@ -156,6 +202,10 @@ class StepRunner:
     def run(self, steps: list[Step]) -> str | None:
         """Start the steps. Returns why they were refused, or None if they started."""
         # All or nothing: half a sequence could leave things in a surprising state.
+        for number, step in enumerate(steps, start=1):
+            problem = validate_step(step)
+            if problem:
+                return f"step {number} is invalid: {problem}"
         missing = sorted(p for p in required_permissions(steps) if not self.is_allowed(p))
         if missing:
             return "needs permission: " + ", ".join(missing)
@@ -202,3 +252,10 @@ class StepRunner:
                 self.os.open_url(step.value)
         elif step.type == WAIT:
             self._cancel.wait(min(int(step.value), MAX_WAIT_MS) / 1000.0)
+        elif step.type == VOLUME:
+            self.os.set_volume(int(step.value) / 100.0)
+        elif step.type == MOUSE:
+            self.os.mouse_action(step.value)
+        elif step.type == SCROLL:
+            direction, _, speed = step.value.partition(":")
+            self.os.scroll(direction, int(speed))

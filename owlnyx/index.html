@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="Owlnyx: see, record and manage the hand gestures your computer recognizes." />
+    <meta name="referrer" content="no-referrer" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('owlnyx-theme');
+          if (t !== 'dark' && t !== 'light') t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          document.documentElement.dataset.theme = t;
+        } catch (e) { document.documentElement.dataset.theme = 'light'; }
+      })();
+    </script>
+    <title>Owlnyx — Adaptive Gesture Access</title>
+    <link rel="icon" type="image/svg+xml" href="/owl.svg" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

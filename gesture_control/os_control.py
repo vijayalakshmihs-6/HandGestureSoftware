@@ -107,6 +107,8 @@ class OSController(Protocol):
     def mouse_down(self) -> None: ...
     def mouse_up(self) -> None: ...
     def double_click(self) -> None: ...
+    def mouse_action(self, action: str) -> None: ...
+    def scroll(self, direction: str, speed: int) -> None: ...
     def get_volume(self) -> float: ...
     def set_volume(self, level: float) -> None: ...
     def refresh_audio_device(self) -> None: ...
@@ -297,6 +299,26 @@ class SystemController:
     def double_click(self) -> None:
         self._mouse.click(self._left_button, 2)
 
+    def mouse_action(self, action: str) -> None:
+        from pynput.mouse import Button
+
+        buttons = {
+            "left_click": Button.left,
+            "right_click": Button.right,
+            "middle_click": Button.middle,
+        }
+        if action == "double_click":
+            self.double_click()
+        elif action in buttons:
+            self._mouse.click(buttons[action])
+        else:
+            raise ValueError("Unsupported mouse action.")
+
+    def scroll(self, direction: str, speed: int) -> None:
+        if direction not in {"up", "down"} or not 1 <= speed <= 10:
+            raise ValueError("Unsupported scroll direction or speed.")
+        self._mouse.scroll(0, speed if direction == "up" else -speed)
+
     # Audio devices come and go (headsets, docks, no device at all) and each platform
     # raises its own error types. Losing volume control must not stop the app.
     def get_volume(self) -> float:
@@ -363,6 +385,12 @@ class DryRunController:
 
     def double_click(self) -> None:
         log.info("[dry-run] double click")
+
+    def mouse_action(self, action: str) -> None:
+        log.info("[dry-run] mouse action: %s", action)
+
+    def scroll(self, direction: str, speed: int) -> None:
+        log.info("[dry-run] scroll %s (speed %d)", direction, speed)
 
     def get_volume(self) -> float:
         return self._volume
