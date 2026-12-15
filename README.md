@@ -209,84 +209,11 @@ the `.venv` from Setup. `--dry-run` is its equivalent of Practice mode:
 Options: `--camera N`, `--scale 0.5`, `--every-n 2`, `--max-fps N`, `--no-preview`, `--seconds N`,
 `--fist-action`, `--swipe-action`, `--dry-run`, `--debug`, `--calibrate`.
 
-## The Owlnyx web app
+## Local account service
 
-Owlnyx is a web companion to the desktop app. In your browser you can watch the camera with the tracked hand drawn
-over it, record your own poses, turn gestures on and off, choose what each gesture should do, and see how often you
-use them and how well recognition keeps up. A profile set up there can be downloaded and used by the desktop app.
-
-It has two parts: a recognition-only FastAPI backend in `backend/`, and a React frontend in `owlnyx/`. The backend
-reuses the desktop app's detection, smoothing, recognizer, hold-to-confirm, custom-pose and swipe code, but **not**
-its action mapper or OS controller: recognized gestures never move the mouse, press keys, change the volume, launch
-apps or open websites. Mappings are stored as data, and only the desktop app runs them.
-
-### Running it
-
-Install the runtime requirements and download the hand model as in [Setup](#setup), then start the backend from the
-project folder:
-
-```powershell
-# Windows
-.venv\Scripts\python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
-```
-
-```bash
-# macOS / Linux
-.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
-```
-
-In a second terminal, start the frontend and open the address it prints, normally `http://localhost:5173`:
-
-```powershell
-cd owlnyx
-npm install
-npm run dev
-```
-
-The backend owns the camera while recognition runs, so close the desktop app and any other camera user first.
-**No webcam, or no model yet?** Press **Use demo camera**. It plays back real hand landmarks from the test data
-through the same recognizer, so every page can be tried. Set `OWLNYX_DEMO_CAMERA=true` to make it the default.
-
-The web app provides live recognition, pose recording, gesture mappings, profiles, and usage history. Use
-**Download for desktop app** on the Mappings page to export a profile as `settings.json`; replace the desktop
-app's `user_data\settings.json` with it while the desktop app is closed.
-
-### Accounts and sign-in
-
-The web app requires an account. Profiles, gestures, mappings, and history are private to each account and stored
-in the SQLite database configured by `OWLNYX_DATABASE_PATH`. Passwords are PBKDF2-SHA256 hashed; the browser uses
-an HttpOnly session cookie.
-
-To try it, start the backend and the frontend as above, open `http://localhost:5173`, and choose **Create an account**.
-To check it, run the tests:
-
-```bash
-python -m pytest                       # the three tests in test_misc.py need a display on a headless machine
-python -m ruff check .
-cd owlnyx && npm run typecheck && npm test
-```
-
-Camera frames are not saved. Recognition runs locally, and the web backend does not execute gesture mappings or
-control the operating system. History retention defaults to 90 days and can be changed with `OWLNYX_HISTORY_DAYS`.
-
-### Configuration
-
-Variables use the `OWLNYX_` prefix. The older `OWNLYNX_` spelling still works.
-
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `OWLNYX_DATABASE_PATH` | `user_data/owlnyx.sqlite3` | Where accounts, profiles and history are stored. Older databases are upgraded in place |
-| `OWLNYX_CORS_ORIGINS` | localhost on ports 3000, 4173 and 5173 | Comma-separated frontend origins allowed to call the API |
-| `OWLNYX_COOKIE_SECURE` | `false` | `true` for HTTPS deployments |
-| `OWLNYX_COOKIE_SAMESITE` | `lax` | `none` for cross-site HTTPS deployments, which also needs `OWLNYX_COOKIE_SECURE=true` |
-| `OWLNYX_DEMO_CAMERA` | `false` | Start the demo camera when no source is chosen |
-| `OWLNYX_HISTORY_DAYS` | `90` | How long recognized gestures and sessions are kept |
-| `VITE_API_BASE_URL` (in `owlnyx/.env`) | the page's host, port 8000 | Where the frontend finds the API |
-
-### API
-
-Interactive API documentation is available at `http://127.0.0.1:8000/docs`. API routes require a session except
-for health checks and authentication; user profile and history data is scoped to the signed-in account.
+The desktop app starts the FastAPI service in `backend/` automatically on a loopback port. It provides local account
+creation, sign-in, session restoration and password reset for the desktop app; it is not a separately deployed web
+application. The service shares the desktop recognizer and profile code, so keep `backend/` with the desktop source.
 
 ## Calibration
 
@@ -341,14 +268,8 @@ real windows without showing them, with a temporary profile, so nothing on your 
 
 These run from source, so they don't check the .exe. `scripts\build_exe.py` does that with its self-test.
 
-The web backend's tests drive the API with a fake camera, and play the demo camera's real landmarks through the
-recognizer on a fast clock, so a whole session takes about a second. The frontend has its own tests:
-
-```powershell
-cd owlnyx
-npm test
-npm run typecheck
-```
+The local account service tests drive its API with a fake camera and play the demo camera's real landmarks through the
+recognizer on a fast clock, so a whole session takes about a second.
 
 ## Contributing
 
